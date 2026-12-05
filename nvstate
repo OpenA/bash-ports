@@ -3,7 +3,7 @@ set -euo pipefail
 
 SELF_NAME="$(basename "$0")"
 SELF_PATH="$0"
-SELF_VER="1.0"
+SELF_VER="1.1"
 
 get_driver_name() {
 	local driver_dir='/sys/class/drm/card0/device/driver'
@@ -15,9 +15,9 @@ get_driver_name() {
 }
 
 # PStates Parser: receives file content as an argument
-# Output: "<mhz> <id>"
+# Output: "<mhz> <id> <cur>" — cur = '*' if this pstate is currently active
 parse_pstates() {
-	local line id core_mhz
+	local line id core_mhz cur
 
 	while IFS= read -r line; do
 		# The part of the string before the first colon is a candidate for the pstate ID.
@@ -32,8 +32,25 @@ parse_pstates() {
 		if [[ "$line" =~ core[[:space:]]+([0-9]+)[[:space:]]+MHz ]]; then
 		    core_mhz="${BASH_REMATCH[1]}"
 		fi
-		echo "${core_mhz} ${id}"
+		# The driver marks the active pstate with '*'
+		if [[ "$line" == *'*'* ]]; then
+			cur='*'
+		else
+			cur='-'
+		fi
+		echo "${core_mhz} ${id} ${cur}"
 	done <<< "$1"
+}
+
+# Prints one profile row; highlights the active pstate
+print_profile() {
+	local name="$1" mhz="$2" id="$3" cur="$4" col=$5 bl=0
+
+	if [ "$cur" == '*' ]; then
+		bl=1
+	fi
+	# Colors only in a real terminal; in pipes and journal they would be garbage
+	echo -e " [ \e[${bl};${col}m${name}\e[0m ] \e[${bl}m${cur} core ${mhz}Mhz\e[0m" >&2
 }
 
 install_service() {
@@ -92,18 +109,18 @@ main() {
 		echo 'Could not parse any pstates ~ skipping' >&2
 		exit 0
 	fi
-	local lo_mhz lo_id; [[ $nm -gt 0 ]] && read -r lo_mhz lo_id <<< "${sorted[0]}"
-	local hi_mhz hi_id; [[ $nm -gt 1 ]] && read -r hi_mhz hi_id <<< "${sorted[1]}"
-	local ex_mhz ex_id; [[ $nm -gt 2 ]] && read -r ex_mhz ex_id <<< "${sorted[2]}"
+	local lo_mhz lo_id lo_cur; [[ $nm -gt 0 ]] && read -r lo_mhz lo_id lo_cur <<< "${sorted[0]}"
+	local hi_mhz hi_id hi_cur; [[ $nm -gt 1 ]] && read -r hi_mhz hi_id hi_cur <<< "${sorted[1]}"
+	local ex_mhz ex_id ex_cur; [[ $nm -gt 2 ]] && read -r ex_mhz ex_id ex_cur <<< "${sorted[2]}"
 
 	case "$1" in
 	idle) [[ $nm -gt 0 ]] && echo "pstate set to $(echo "$lo_id" | sudo tee "$ps_file") (idle, ${lo_mhz} MHz core)" ;;
 	perf) [[ $nm -gt 1 ]] && echo "pstate set to $(echo "$hi_id" | sudo tee "$ps_file") (perf, ${hi_mhz} MHz core)" ;;
 	hard) [[ $nm -gt 2 ]] && echo "pstate set to $(echo "$ex_id" | sudo tee "$ps_file") (hard, ${ex_mhz} MHz core)" ;;
 	list)
-		[[ $nm -gt 0 ]] && echo " | idle | - core ${lo_mhz}Mhz"
-		[[ $nm -gt 1 ]] && echo " | perf | - core ${hi_mhz}Mhz"
-		[[ $nm -gt 2 ]] && echo " | hard | - core ${ex_mhz}Mhz"
+		[[ $nm -gt 0 ]] && print_profile idle "$lo_mhz" "$lo_id" "$lo_cur" 32 # green
+		[[ $nm -gt 1 ]] && print_profile perf "$hi_mhz" "$hi_id" "$hi_cur" 33 # yellow
+		[[ $nm -gt 2 ]] && print_profile hard "$ex_mhz" "$ex_id" "$ex_cur" 31 # red
 		;;
 	play)
 		[[ $nm -gt 1 ]] && trap "echo '$lo_id' | sudo tee '$ps_file' > /dev/null" EXIT INT TERM
@@ -118,7 +135,7 @@ case "${1:-}" in
 	echo "Usage: $SELF_NAME [mode]"
 	echo ""
 	echo "Modes:"
-	echo "  list  (show all profiles)"
+	echo "  list  (show all profiles, active one is highlighted)"
 	echo "  idle  (low freq profile)"
 	echo "  perf  (avg freq profile)"
 	echo "  hard  (max freq profile) - may lead to an instant freeze; use you own risk"
